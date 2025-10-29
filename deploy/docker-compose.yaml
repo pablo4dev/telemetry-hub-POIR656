@@ -42,6 +42,7 @@ services:
     depends_on:
       clickhouse-server:
         condition: service_healthy
+
   api-layer:
     build:
       context: ../api-layer
@@ -81,9 +82,9 @@ services:
       - "8000:8000"
     env_file:
       - ../metrics_computation_engine/.env.example
-    depends_on:
-      api-layer:
-        condition: service_healthy
+    # depends_on:
+    #   api-layer:
+    #     condition: service_healthy
     networks:
       - app_network
 

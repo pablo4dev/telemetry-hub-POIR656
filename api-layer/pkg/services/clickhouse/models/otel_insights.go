@@ -40,7 +40,7 @@ type SessionID struct {
 type SessionUniqueID struct {
 	ID             string `json:"id"`
 	StartTimestamp string `json:"start_timestamp"`
-    Prompt         string `json:"prompt,omitempty"`
+	Prompt         string `json:"prompt,omitempty"`
 }
 
 type TraceId struct {
@@ -57,4 +57,10 @@ type AGPMetrics struct {
 type SessionsResponse struct {
 	Data  []SessionUniqueID `json:"data"`
 	Total int               `json:"total"`
+}
+
+// SessionSpansResponse represents the response for /traces/session/spans endpoint
+type SessionSpansResponse struct {
+	Data               map[string][]OtelTraces `json:"data"`
+	NotFoundSessionIds []string                `json:"notfound_session_ids"`
 }

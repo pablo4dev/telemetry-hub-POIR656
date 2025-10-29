@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -32,6 +33,13 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
+
+// ErrorResponse represents a JSON error response
+type ErrorResponse struct {
+	Error  bool   `json:"error"`
+	Status int    `json:"status"`
+	Reason string `json:"reason"`
+}
 
 type HttpServer struct {
 	Port            int
@@ -59,6 +67,51 @@ type EchoResponse map[string]interface{}
 // @version 1.0
 // @description This serivce is a part of the API-Layer project. It helps to understand if the service is alive and running.
 // @BasePath /
+
+// handleServiceError handles service errors and returns appropriate HTTP status codes with JSON responses
+func (hs *HttpServer) handleServiceError(w http.ResponseWriter, err error, context string) {
+	w.Header().Set("Content-Type", "application/json")
+
+	var errorResponse ErrorResponse
+	var statusCode int
+
+	if serviceErr, ok := models.IsServiceError(err); ok {
+		errorResponse.Error = true
+		errorResponse.Reason = serviceErr.Error()
+
+		switch {
+		case serviceErr.IsNotFound():
+			statusCode = http.StatusNotFound
+		case serviceErr.IsValidation():
+			statusCode = http.StatusBadRequest
+		case serviceErr.IsConflict():
+			statusCode = http.StatusConflict
+		default:
+			statusCode = http.StatusInternalServerError
+		}
+	} else {
+		// Handle non-service errors as internal server errors
+		errorResponse.Error = true
+		errorResponse.Reason = err.Error()
+		statusCode = http.StatusInternalServerError
+	}
+
+	errorResponse.Status = statusCode
+	w.WriteHeader(statusCode)
+	json.NewEncoder(w).Encode(errorResponse)
+}
+
+// handleJSONError returns a JSON error response with the specified status code and message
+func (hs *HttpServer) handleJSONError(w http.ResponseWriter, statusCode int, message string) {
+	w.Header().Set("Content-Type", "application/json")
+	errorResponse := ErrorResponse{
+		Error:  true,
+		Status: statusCode,
+		Reason: message,
+	}
+	w.WriteHeader(statusCode)
+	json.NewEncoder(w).Encode(errorResponse)
+}
 
 // @Summary      Get sessions
 // @Description  Get sessions by start and end time
@@ -93,11 +146,11 @@ func (hs *HttpServer) Sessions(w http.ResponseWriter, r *http.Request) {
 
 	includePrompts := r.URL.Query().Get(common.INCLUDE_PROMPTS)
 	var sessionIDs []models.SessionUniqueID
-    if includePrompts == "true" {
-        sessionIDs, err = hs.DataService.GetSessionIDSWithPrompts(startTimeParsed, endTimeParsed)
-    } else {
-        sessionIDs, err = hs.DataService.GetSessionIDSUnique(startTimeParsed, endTimeParsed)
-    }
+	if includePrompts == "true" {
+		sessionIDs, err = hs.DataService.GetSessionIDSWithPrompts(startTimeParsed, endTimeParsed)
+	} else {
+		sessionIDs, err = hs.DataService.GetSessionIDSUnique(startTimeParsed, endTimeParsed)
+	}
 	if err != nil {
 		http.Error(w, fmt.Sprintf("Error fetching sessions: %v", err), http.StatusInternalServerError)
 		return
@@ -147,6 +200,74 @@ func (hs *HttpServer) Traces(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(traces)
 
+}
+
+// @Summary      Get span traces by multiple session IDs
+// @Description  Get span traces for multiple session IDs (comma-separated)
+// @Tags         Traces
+// @Accept       json
+// @Produce      json
+// @Param        session_ids query string true "Comma-separated list of session IDs (max 50)" example("session_abc123,session_def456,session_ghi789")
+// @Success      200 {object} models.SessionSpansResponse "Map of session IDs to their traces with not found session information"
+// @Failure      400 {object} ErrorResponse "Bad request"
+// @Failure      500 {object} ErrorResponse "Internal server error"
+// @Router       /traces/sessions/spans [get]
+func (hs *HttpServer) SessionSpans(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		hs.handleJSONError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+
+	// Get session_ids parameter
+	sessionIDsParam := r.URL.Query().Get("session_ids")
+	if sessionIDsParam == "" {
+		hs.handleJSONError(w, http.StatusBadRequest, "session_ids parameter is required")
+		return
+	}
+
+	// Parse and validate session_ids
+	sessionIDs := strings.Split(sessionIDsParam, ",")
+
+	// Trim whitespace from each session ID
+	for i, id := range sessionIDs {
+		sessionIDs[i] = strings.TrimSpace(id)
+	}
+
+	// Filter out empty session IDs
+	var validSessionIDs []string
+	for _, id := range sessionIDs {
+		if id != "" {
+			validSessionIDs = append(validSessionIDs, id)
+		}
+	}
+
+	if len(validSessionIDs) == 0 {
+		hs.handleJSONError(w, http.StatusBadRequest, "No valid session IDs provided")
+		return
+	}
+
+	if len(validSessionIDs) > 50 {
+		hs.handleJSONError(w, http.StatusBadRequest, "Too many session IDs provided (maximum 50)")
+		return
+	}
+
+	// Get traces for all session IDs
+	sessionTraces, notFoundSessionIds, err := hs.DataService.GetTracesBySessionIDs(validSessionIDs)
+	if err != nil {
+		hs.handleServiceError(w, err, "fetching traces for session IDs")
+		return
+	}
+
+	response := models.SessionSpansResponse{
+		Data:               sessionTraces,
+		NotFoundSessionIds: notFoundSessionIds,
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(w).Encode(response); err != nil {
+		hs.handleServiceError(w, err, "encoding response")
+		return
+	}
 }
 
 // @Summary      Write session metrics
@@ -398,7 +519,9 @@ func (hs *HttpServer) startServer() {
 		mux.HandleFunc("/metrics/session/{session_id}", hs.GetMetricsSession).Methods(http.MethodGet)
 		mux.HandleFunc("/metrics/span/{span_id}", hs.GetMetricsSpan).Methods(http.MethodGet)
 
+		mux.HandleFunc("/traces/sessions/spans", hs.SessionSpans).Methods(http.MethodGet)
 		mux.HandleFunc("/traces/session/{session_id}", hs.Traces)
+
 		mux.PathPrefix("/swagger/").Handler(httpSwagger.WrapHandler)
 		logger.Zap.Info("Server is running on port", logger.Int("port", hs.Port))
 		c := cors.New(cors.Options{

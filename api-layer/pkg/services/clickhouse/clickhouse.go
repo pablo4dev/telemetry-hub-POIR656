@@ -10,6 +10,7 @@ import (
 
 	"gorm.io/driver/clickhouse"
 	"gorm.io/gorm"
+	gormLogger "gorm.io/gorm/logger"
 
 	"github.com/agntcy/telemetry-hub/api-layer/pkg/logger"
 	"github.com/agntcy/telemetry-hub/api-layer/pkg/services/clickhouse/handlers"
@@ -22,6 +23,7 @@ type ClickhouseService struct {
 	Pass         string
 	Port         int
 	DB           string
+	Debug        bool
 	clickhouseDB *gorm.DB
 	Handlers     handlers.Handler
 }
@@ -31,7 +33,13 @@ func (cs *ClickhouseService) Init() error {
 
 	var err error
 	dsn := "clickhouse://" + cs.User + ":" + url.QueryEscape(cs.Pass) + "@" + cs.Url + ":" + strconv.Itoa(cs.Port) + "/" + cs.DB + "?dial_timeout=10s&read_timeout=20s&allow_experimental_json_type=1"
-	cs.clickhouseDB, err = gorm.Open(clickhouse.Open(dsn), &gorm.Config{})
+	gormConfig := &gorm.Config{}
+	if cs.Debug {
+		gormConfig.Logger = gormLogger.Default.LogMode(gormLogger.Info)
+		logger.Zap.Info("ClickHouse debug logging enabled")
+	}
+
+	cs.clickhouseDB, err = gorm.Open(clickhouse.Open(dsn), gormConfig)
 
 	if err != nil {
 		logger.Zap.Error("Failed to connect to database", logger.Error(err))
@@ -50,7 +58,7 @@ func (cs *ClickhouseService) GetSessionIDSUnique(startTime, endTime time.Time) (
 
 // GetSessionIDSWithPrompts implements the DataService interface
 func (cs *ClickhouseService) GetSessionIDSWithPrompts(startTime, endTime time.Time) ([]models.SessionUniqueID, error) {
-    return cs.Handlers.GetSessionIDSWithPrompts(startTime, endTime)
+	return cs.Handlers.GetSessionIDSWithPrompts(startTime, endTime)
 }
 
 // AddMetric implements the DataService interface
@@ -66,6 +74,11 @@ func (cs *ClickhouseService) GetMetricsBySessionIdAndScope(sessionID string, sco
 // GetMetricsBySpanIdAndScope implements the DataService interface
 func (cs *ClickhouseService) GetMetricsBySpanIdAndScope(spanID string, scope string) ([]models.Metric, error) {
 	return cs.Handlers.GetMetricsBySpanIdAndScope(spanID, scope)
+}
+
+// GetTracesBySessionIDs implements the DataService interface
+func (cs *ClickhouseService) GetTracesBySessionIDs(sessionIDs []string) (map[string][]models.OtelTraces, []string, error) {
+	return cs.Handlers.GetTracesBySessionIDs(sessionIDs)
 }
 
 // GetTracesBySessionID implements the DataService interface

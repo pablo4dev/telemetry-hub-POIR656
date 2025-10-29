@@ -25,6 +25,7 @@ func main() {
 	port := flag.Int("port", common.GetEnvInt(common.SERVER_PORT, 8080), "Port to run the server on")
 	allowOrigins := flag.String("allowOrigins", common.GetEnvString(common.ALLOW_ORIGINS, "http://localhost:3000,http://localhost:8080"), "Allowed Origins")
 	baseUrl := flag.String("baseUrl", common.GetEnvString(common.BASE_URL, "localhost:8080"), "Base URL for the API")
+	debugClickhouse := flag.Bool("debugClickhouse", common.GetEnvBool(common.DEBUG_CLICKHOUSE, false), "Enable verbose ClickHouse query logging")
 	// Start as test
 	test := flag.Bool("test", common.GetEnvBool("TEST_MODE", false), "Start as test")
 
@@ -43,6 +44,7 @@ func main() {
 	logger.Zap.Info("clickhouseUrl", logger.String("dbUrl", *clickhouseUrl))
 	logger.Zap.Info("clickhouseUser", logger.String("dbUser", *clickhouseUser))
 	logger.Zap.Info("clickhousePort", logger.Int("dbPort", *clickhousePort))
+	logger.Zap.Info("clickhouseDebug", logger.Bool("debug", *debugClickhouse))
 
 	var wg sync.WaitGroup
 	logger.Zap.Info("Starting server")
@@ -51,11 +53,12 @@ func main() {
 	ctx, cancel := context.WithCancel(context.Background())
 
 	clickhouseService := &clickhouse.ClickhouseService{
-		Url:  *clickhouseUrl,
-		User: *clickhouseUser,
-		Pass: *clickhousePass,
-		Port: *clickhousePort,
-		DB:   *clickhouseDB,
+		Url:   *clickhouseUrl,
+		User:  *clickhouseUser,
+		Pass:  *clickhousePass,
+		Port:  *clickhousePort,
+		DB:    *clickhouseDB,
+		Debug: *debugClickhouse,
 	}
 
 	if !*test {
